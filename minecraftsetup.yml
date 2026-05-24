@@ -10,21 +10,6 @@
     - name: Install awscli
       shell: sudo apt update && sudo apt install awscli -y
 
-    - name: Create .aws dir
-      file:
-        path: /home/ubuntu/.aws
-        state: directory
-        mode: '0755'
-
-    - name: Add aws creds
-      copy:
-        dest: /home/ubuntu/.aws/credentials
-        content: |
-          [default]
-          aws_access_key_id=ASIAWS3PGEK4TSPTIC72
-          aws_secret_access_key=R1RT1Z/PKqucMZHEQTYBeXwbOb6LFhYJI/x2pI50
-          aws_session_token=IQoJb3JpZ2luX2VjEHkaCXVzLXdlc3QtMiJIMEYCIQDUsUJ5BhLNgiSPtqaOVnv8DKY/KOaJPY3a5vsMuyrhIgIhAOgWX+abzWekuoGokE9TSvVHT4QhHcds2UOP2yKP7khEKrICCEIQARoMNDUyODE1MzY0NzkzIgzWqDFTh3Ucud1AYXYqjwJODHp/cEKICNkv06OQ8xQuhEF5M59qgu9Owk32AhxrTQ4QpyQ5psbDg+TNYKM9swxrZohpev1o8N8sG311fsZcGQo0n5K+UWntCtGehIBajSSOYPuAh1uo+oEnfUjbHDMEaQqUucv3BvP1Zb3+oSohyE/XZR14KKzMzi3n4YMOUSGelr82vxJe7N5826JQOZ1YCtCjYjf+nSFfeZXT8eZFj17mbF0HFmBy4WIo1DGD6YO45fUXD7rTQkDkBU3GWXoJg/JkC5bAqe4BJ1jmhu1woOSpjOyYN0f59F/rYv2TPwmY7sThUsuZp/0X8g09kdQRaEb41BjK/W++1wmrbltFuccHxuGMpI0NlpAp3vqhMI6RydAGOpwBgwuXmyPVAysHh7h30srnoIWZpvTeaJrB4rKBo6Te2oArKVk4N84FqgPsp/SaTXOAR2kdSPfRRXsp/MBqAC9odKTf/LSrEhUX3veGoeqefPLoHvGH9Xa1iTcmIrjMDUsrdmesK2h3zE+J45Zb4fAlpWjiUIShTSMwCwFjI86qMMMStXYSyynaCuj4In8zmzZivLEDL4qlCGfE9oid
-
     - name: Create persistent data directory on host
       ansible.builtin.file:
         path: "{{ data_dir }}"
@@ -80,6 +65,25 @@
                 storage: 3Gi
       become: false
 
+    - name: Create K3s ConfigMap Manifest
+      ansible.builtin.copy:
+        dest: /home/ubuntu/minecraft-config.yaml
+        mode: '0644'
+        content: |
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: minecraft-config
+            namespace: default
+          data:
+            EULA: "TRUE"
+            MOTD: "ruckleyj - cs312 ops4"
+      become: false
+
+    - name: Apply ConfigMap to K3s
+      ansible.builtin.shell: "kubectl apply -f /home/ubuntu/minecraft-config.yaml"
+      become: true
+
     - name: Create K3s Deployment and Service Manifests
       ansible.builtin.copy:
         dest: /home/ubuntu/minecraft-deployment.yaml
@@ -110,11 +114,11 @@
                   ports:
                   - containerPort: 25565
                     name: mc-port
-                  env:
-                  - name: EULA
-                    value: "TRUE"
-                  - name: MOTD
-                    value: "ruckleyj - cs312 ops4"
+
+                  envFrom:
+                  - configMapRef:
+                      name: minecraft-config
+
                   volumeMounts:
                   - name: minecraft-data
                     mountPath: /data
