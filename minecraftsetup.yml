@@ -1,0 +1,161 @@
+---
+- name: Deploy Minecraft Server on K3s
+  hosts: all
+  vars:
+    mc_version: "26.1.2"
+    data_dir: "/home/ubuntu/data26.1.2"
+    aws_account_id: "452815364793"
+
+  tasks:
+    - name: Install awscli
+      shell: sudo apt update && sudo apt install awscli -y
+
+    - name: Create .aws dir
+      file:
+        path: /home/ubuntu/.aws
+        state: directory
+        mode: '0755'
+
+    - name: Add aws creds
+      copy:
+        dest: /home/ubuntu/.aws/credentials
+        content: |
+          [default]
+          aws_access_key_id=ASIAWS3PGEK4TSPTIC72
+          aws_secret_access_key=R1RT1Z/PKqucMZHEQTYBeXwbOb6LFhYJI/x2pI50
+          aws_session_token=IQoJb3JpZ2luX2VjEHkaCXVzLXdlc3QtMiJIMEYCIQDUsUJ5BhLNgiSPtqaOVnv8DKY/KOaJPY3a5vsMuyrhIgIhAOgWX+abzWekuoGokE9TSvVHT4QhHcds2UOP2yKP7khEKrICCEIQARoMNDUyODE1MzY0NzkzIgzWqDFTh3Ucud1AYXYqjwJODHp/cEKICNkv06OQ8xQuhEF5M59qgu9Owk32AhxrTQ4QpyQ5psbDg+TNYKM9swxrZohpev1o8N8sG311fsZcGQo0n5K+UWntCtGehIBajSSOYPuAh1uo+oEnfUjbHDMEaQqUucv3BvP1Zb3+oSohyE/XZR14KKzMzi3n4YMOUSGelr82vxJe7N5826JQOZ1YCtCjYjf+nSFfeZXT8eZFj17mbF0HFmBy4WIo1DGD6YO45fUXD7rTQkDkBU3GWXoJg/JkC5bAqe4BJ1jmhu1woOSpjOyYN0f59F/rYv2TPwmY7sThUsuZp/0X8g09kdQRaEb41BjK/W++1wmrbltFuccHxuGMpI0NlpAp3vqhMI6RydAGOpwBgwuXmyPVAysHh7h30srnoIWZpvTeaJrB4rKBo6Te2oArKVk4N84FqgPsp/SaTXOAR2kdSPfRRXsp/MBqAC9odKTf/LSrEhUX3veGoeqefPLoHvGH9Xa1iTcmIrjMDUsrdmesK2h3zE+J45Zb4fAlpWjiUIShTSMwCwFjI86qMMMStXYSyynaCuj4In8zmzZivLEDL4qlCGfE9oid
+
+    - name: Create persistent data directory on host
+      ansible.builtin.file:
+        path: "{{ data_dir }}"
+        state: directory
+        mode: '0777'
+      become: true
+
+    - name: Check if world data already exists
+      ansible.builtin.stat:
+        path: "{{ data_dir }}/world"
+      register: world_file
+
+    - name: Grab world backup from S3 during recovery
+      ansible.builtin.shell: |
+        aws s3 cp s3://cs312-op2-ruckleyj/26.1.2/4-26-26 ./4-26-26.tar && tar -xvf 4-26-26.tar
+      args:
+        chdir: "{{ data_dir }}"
+      become: false
+      when: not world_file.stat.exists
+      ignore_errors: true
+
+    - name: Create K3s Storage Manifests (PV and PVC)
+      ansible.builtin.copy:
+        dest: /home/ubuntu/minecraft-storage.yaml
+        mode: '0644'
+        content: |
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: minecraft-pv
+          spec:
+            capacity:
+              storage: 3Gi
+            volumeMode: Filesystem
+            accessModes:
+              - ReadWriteOnce
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: local-storage
+            hostPath:
+              path: {{ data_dir }}
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: minecraft-pvc
+            namespace: default
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            storageClassName: local-storage
+            resources:
+              requests:
+                storage: 3Gi
+      become: false
+
+    - name: Create K3s Deployment and Service Manifests
+      ansible.builtin.copy:
+        dest: /home/ubuntu/minecraft-deployment.yaml
+        mode: '0644'
+        content: |
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: minecraft
+            namespace: default
+          spec:
+            replicas: 1
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app: minecraft
+            template:
+              metadata:
+                labels:
+                  app: minecraft
+              spec:
+                containers:
+                - name: minecraft-server
+                  image: {{ aws_account_id }}.dkr.ecr.us-east-1.amazonaws.com/cs312-op2:mc-{{ mc_version }}-v1
+                  tty: true
+                  stdin: true
+                  ports:
+                  - containerPort: 25565
+                    name: mc-port
+                  env:
+                  - name: EULA
+                    value: "TRUE"
+                  - name: MOTD
+                    value: "ruckleyj - cs312 ops4"
+                  volumeMounts:
+                  - name: minecraft-data
+                    mountPath: /data
+                
+                  startupProbe:
+                    tcpSocket:
+                      port: 25565
+                    initialDelaySeconds: 30
+                    periodSeconds: 6
+                    failureThreshold: 30
+
+                  livenessProbe:
+                    tcpSocket: 
+                      port: 25565
+                    periodSeconds: 30
+                    failureThreshold: 3
+                
+                volumes:
+                - name: minecraft-data
+                  persistentVolumeClaim:
+                    claimName: minecraft-pvc
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: minecraft-service
+            namespace: default
+          spec:
+            type: LoadBalancer
+            selector:
+              app: minecraft
+            ports:
+            - port: 25565
+              targetPort: 25565
+              protocol: TCP
+      become: false
+
+    - name: Apply Storage Manifests to K3s
+      ansible.builtin.shell: "kubectl apply -f /home/ubuntu/minecraft-storage.yaml"
+      become: true
+
+    - name: Apply Deployment and Service to K3s
+      ansible.builtin.shell: "kubectl apply -f /home/ubuntu/minecraft-deployment.yaml"
+      become: true

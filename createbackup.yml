@@ -1,0 +1,27 @@
+---
+- name: Create and upload backup world data to s3
+  hosts: all
+  gather_facts: no
+
+  tasks:
+    - name: Get current date
+      ansible.builtin.shell: >
+        date +"%d-%m-%y"
+      register: date
+
+    - name: Create tar backup
+      ansible.builtin.shell: >
+        tar -cf {{ date.stdout }}.tar -C /home/ubuntu/data26.1.2/world .
+
+    - name: Upload backup to s3
+      ansible.builtin.shell: >
+        aws s3 cp {{ date.stdout }}.tar s3://cs312-op2-ruckleyj/26.1.2/{{ date.stdout }}
+
+    - name: Verify backup on s3
+      ansible.builtin.shell: >
+         aws s3 ls s3://cs312-op2-ruckleyj/26.1.2/{{ date.stdout }}
+      register: s3_ls_output
+
+    - name: Display s3 output
+      ansible.builtin.debug:
+        msg: "{{ s3_ls_output.stdout }}"

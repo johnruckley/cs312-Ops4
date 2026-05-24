@@ -1,0 +1,16 @@
+---
+- name: Restore backup world data from s3 
+  hosts: all
+  gather_facts: no
+  vars:
+    target_backup: "24-05-26"
+
+  tasks:
+    - name: Grab backup from s3
+      ansible.builtin.shell: >
+        aws s3 cp s3://cs312-op2-ruckleyj/26.1.2/{{ target_backup }} ./{{ target_backup }}.tar
+
+    - name: Restore backup
+      ansible.builtin.shell: >
+        mkdir -p /home/ubuntu/data26.1.2/world && \
+        tar -xvf /home/ubuntu/{{ target_backup }}.tar -C /home/ubuntu/data26.1.2/world

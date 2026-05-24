@@ -1,0 +1,44 @@
+---
+- name: Rollout New ECR Image to K3s Minecraft Deployment
+  hosts: all
+  gather_facts: no
+  vars:
+    aws_account_id: "452815364793"
+    repo_name: "cs312-op2"
+    # Change this tag whenever you build a new version of your server
+    new_image_tag: "v1.0.2" 
+    deployment_name: "minecraft"
+    container_name: "minecraft-server"
+    namespace: "default"
+
+  tasks:
+    - name: Construct the full ECR image path
+      ansible.builtin.set_fact:
+        full_image_path: "{{ aws_account_id }}.dkr.ecr.us-east-1.amazonaws.com/{{ repo_name }}:{{ new_image_tag }}"
+
+    - name: Apply new image to the K3s deployment
+      ansible.builtin.shell: >
+        kubectl set image deployment/{{ deployment_name }} 
+        {{ container_name }}={{ full_image_path }} 
+        --namespace={{ namespace }}
+      become: true
+      register: set_image_result
+
+    - name: Show kubectl output
+      ansible.builtin.debug:
+        msg: "{{ set_image_result.stdout }}"
+
+    - name: Add change-cause annotation
+      ansible.builtin.shell: >
+        kubectl annotate deployment minecraft kubernetes.io/change-cause="Upgrade Minecraft server to {{ new_image_tag }}" --overwrite
+      become: true
+
+    - name: Wait for the old pod to terminate and new pod to start
+      ansible.builtin.shell: >
+        kubectl rollout status deployment/{{ deployment_name }} --namespace={{ namespace }} --timeout=5m
+      become: true
+      register: rollout_status
+
+    - name: Print rollout confirmation
+      ansible.builtin.debug:
+        msg: "{{ rollout_status.stdout }}"

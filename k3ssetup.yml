@@ -1,0 +1,88 @@
+---
+- name: Configure K3s ECR Credential Provider on AWS Academy
+  hosts: all
+  become: true
+  vars:
+    provider_version: "v1.31.0"
+    plugin_dir: "/usr/local/bin/kubelet-plugins"
+    config_dir: "/etc/kubernetes"
+    k3s_config_file: "/etc/rancher/k3s/config.yaml"
+
+  tasks:
+    - name: Wait for SSH to wake up natively
+      ansible.builtin.wait_for_connection:
+        delay: 5
+        timeout: 300
+    
+    - name: Install k3s
+      shell: curl -sfL https://get.k3s.io | sh -
+    
+    - name: Ensure targeted directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ plugin_dir }}"
+        - "{{ config_dir }}"
+        - "/etc/rancher/k3s"
+
+    - name: Download AWS ECR Credential Provider binary
+      ansible.builtin.get_url:
+        url: "https://artifacts.k8s.io/binaries/cloud-provider-aws/{{ provider_version }}/linux/amd64/ecr-credential-provider-linux-amd64"
+        dest: "{{ plugin_dir }}/ecr-credential-provider"
+        mode: '0755'
+
+    - name: Create CredentialProviderConfig configuration file
+      ansible.builtin.copy:
+        dest: "{{ config_dir }}/ecr-credential-provider.yaml"
+        mode: '0644'
+        content: |
+          apiVersion: kubelet.config.k8s.io/v1
+          kind: CredentialProviderConfig
+          providers:
+            - name: ecr-credential-provider
+              matchImages:
+                - "*.dkr.ecr.*.amazonaws.com"
+                - "*.dkr.ecr.*.amazonaws.com.cn"
+              defaultCacheDuration: "12h"
+              apiVersion: credentialprovider.kubelet.k8s.io/v1
+
+    - name: Check if K3s config.yaml already exists
+      ansible.builtin.stat:
+        path: "{{ k3s_config_file }}"
+      register: k3s_config_stat
+
+    - name: Initialize K3s config.yaml if missing
+      ansible.builtin.copy:
+        dest: "{{ k3s_config_file }}"
+        content: "{}\n"
+        mode: '0644'
+      when: not k3s_config_stat.stat.exists
+
+    - name: Read current K3s configuration
+      ansible.builtin.slurp:
+        src: "{{ k3s_config_file }}"
+      register: k3s_config_slurp
+
+    - name: Parse K3s configuration and append kubelet arguments
+      vars:
+        current_config: "{{ k3s_config_slurp['content'] | b64decode | from_yaml }}"
+        kubelet_args: "{{ current_config.get('kubelet-arg', []) }}"
+        arg_config: "image-credential-provider-config={{ config_dir }}/ecr-credential-provider.yaml"
+        arg_bin: "image-credential-provider-bin-dir={{ plugin_dir }}"
+        # Combine lists ensuring we do not introduce duplicate configuration parameters
+        updated_args: "{{ (kubelet_args + [arg_config, arg_bin]) | unique }}"
+        updated_config: "{{ current_config | combine({'kubelet-arg': updated_args}) }}"
+      ansible.builtin.copy:
+        dest: "{{ k3s_config_file }}"
+        content: "{{ updated_config | to_nice_yaml }}"
+        mode: '0644'
+      register: k3s_config_update
+
+    - name: Restart K3s system service to apply changes
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+        daemon_reload: true
+      when: k3s_config_update.changed
