@@ -1,5 +1,5 @@
 ---
-- name: Configure K3s ECR Credential Provider on AWS Academy
+- name: Configure K3s on EC2
   hosts: all
   become: true
   vars:
